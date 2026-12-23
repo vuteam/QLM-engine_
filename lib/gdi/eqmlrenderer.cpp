@@ -185,6 +185,19 @@ public:
 
         qInfo() << "[E2QML] Starting renderer:" << width << "x" << height;
 
+        /*
+         * Cover the previous screen with black before the (slow) GL/QML
+         * initialisation below. Without this, the previous screen stays
+         * visible during startup and flashes back when this screen's
+         * first paint (queued after our first blit) runs.
+         */
+        {
+            QImage blackFrame(width, height,
+                              QImage::Format_ARGB32_Premultiplied);
+            blackFrame.fill(QColor(0, 0, 0, 255));
+            present(blackFrame); /* best effort cover, ignore result */
+        }
+
         QSurfaceFormat format;
         format.setRenderableType(QSurfaceFormat::OpenGLES);
         format.setVersion(2, 0);
@@ -391,18 +404,23 @@ public:
                        firstFrame.pixel(firstFrame.rect().center()), 16);
 
         running = true;
-        if (!present(firstFrame))
+        /*
+         * Cache only, do not blit yet: this screen has not been shown, so
+         * its first paint would erase a blit submitted now. The first
+         * processFrame() tick (after that paint) presents the cached frame.
+         */
+        if (!present(firstFrame, false))
         {
             running = false;
             stop();
             return false;
         }
 
-        qInfo() << "[E2QML] First frame presented through Enigma2 GDI";
+        qInfo() << "[E2QML] First frame cached; presented on first tick";
         return true;
     }
 
-    bool present(const QImage &source)
+    bool present(const QImage &source, bool submit = true)
     {
         ePtr<gMainDC> mainDc;
     
@@ -430,6 +448,9 @@ public:
 
         /* Kept so processFrame() can re-present it after Enigma2 repaints. */
         cachedFrame = frame;
+
+        if (!submit)
+            return true;
 
         ePtr<gPixmap> pixmap = new gPixmap(
             eSize(displaySize.width(), displaySize.height()),
