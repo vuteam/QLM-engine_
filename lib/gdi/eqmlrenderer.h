@@ -1,0 +1,42 @@
+#ifndef __lib_gdi_eqmlrenderer_h
+#define __lib_gdi_eqmlrenderer_h
+
+#include <string>
+
+/*
+ * In-process Qt Quick renderer for Enigma2.
+ *
+ * The public header deliberately contains no Qt types so it can be exposed
+ * through Enigma2's SWIG wrapper without pulling Qt headers into SWIG.
+ * All methods must be called from the Enigma2 GUI/main thread.
+ */
+class eQmlRenderer
+{
+public:
+	eQmlRenderer();
+	~eQmlRenderer();
+
+	/*
+	 * Start QML rendering into an offscreen OpenGL ES framebuffer and present
+	 * the resulting frame through Enigma2's gMainDC/gPainter path.
+	 * width/height <= 0 means use the current Enigma2 framebuffer size.
+	 */
+	bool start(const std::string &qmlFile, int width = 0, int height = 0);
+
+	/* Process Qt events, advance QML animations, render and present one frame. */
+	bool processFrame();
+
+	/* Forward a Qt key event to the QML scene (Qt::Key_* numeric values). */
+	void sendKeyPress(int key, int modifiers = 0);
+	void sendKeyRelease(int key, int modifiers = 0);
+
+	void stop();
+	bool isRunning() const;
+	std::string lastError() const;
+
+private:
+	class Impl;
+	Impl *m_impl;
+};
+
+#endif

@@ -1,0 +1,14 @@
+{
+  "version": "0.2",
+  "source_root": "/home/linuxsat/enigma2-e2qml",
+  "backups": {
+    "configure.ac": "/home/linuxsat/enigma2-e2qml/configure.ac.e2qml.bak",
+    "lib/gdi/Makefile.inc": "/home/linuxsat/enigma2-e2qml/lib/gdi/Makefile.inc.e2qml.bak",
+    "main/Makefile.am": "/home/linuxsat/enigma2-e2qml/main/Makefile.am.e2qml.bak",
+    "lib/python/enigma_python.i": "/home/linuxsat/enigma2-e2qml/lib/python/enigma_python.i.e2qml.bak"
+  },
+  "added_files": {
+    "lib/gdi/eqmlrenderer.h": "bce00c7b6547564d899a0fd22b1b9230aee49acfbdb687973cf2b40aaff35270",
+    "lib/gdi/eqmlrenderer.cpp": "5866c80ef1b59bc4ba169598d99883e46855951260a302c67e6736061b845422"
+  }
+}
