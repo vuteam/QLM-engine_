@@ -186,19 +186,6 @@ public:
 
         qInfo() << "[E2QML] Starting renderer:" << width << "x" << height;
 
-        /*
-         * Cover the previous screen with black before the (slow) GL/QML
-         * initialisation below. Without this, the previous screen stays
-         * visible during startup and flashes back when this screen's
-         * first paint (queued after our first blit) runs.
-         */
-        {
-            QImage blackFrame(width, height,
-                              QImage::Format_ARGB32_Premultiplied);
-            blackFrame.fill(QColor(0, 0, 0, 255));
-            present(blackFrame); /* best effort cover, ignore result */
-        }
-
         QSurfaceFormat format;
         format.setRenderableType(QSurfaceFormat::OpenGLES);
         format.setVersion(2, 0);
