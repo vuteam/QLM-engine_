@@ -25,6 +25,7 @@
 #include <QQmlEngine>
 #include <QSurfaceFormat>
 #include <QStringList>
+#include <QVariant>
 #include <QUrl>
 #include <QDebug>
 
@@ -581,6 +582,41 @@ public:
         dirty = true;
     }
 
+    bool setStringProperty(const std::string &name,
+                           const std::string &value)
+    {
+        if (!root)
+            return fail(QStringLiteral(
+                "E2QML: No QML root to set property on."));
+        if (!root->setProperty(name.c_str(),
+                QVariant(QString::fromUtf8(value.c_str(),
+                    static_cast<int>(value.size())))))
+            return fail(QStringLiteral("E2QML: No such QML property: ")
+                + QString::fromUtf8(name.c_str()));
+        dirty = true;
+        return true;
+    }
+
+    bool setIntProperty(const std::string &name, int value)
+    {
+        if (!root)
+            return fail(QStringLiteral(
+                "E2QML: No QML root to set property on."));
+        if (!root->setProperty(name.c_str(), QVariant(value)))
+            return fail(QStringLiteral("E2QML: No such QML property: ")
+                + QString::fromUtf8(name.c_str()));
+        dirty = true;
+        return true;
+    }
+
+    int getIntProperty(const std::string &name, int defaultValue) const
+    {
+        if (!root)
+            return defaultValue;
+        const QVariant value = root->property(name.c_str());
+        return value.isValid() ? value.toInt() : defaultValue;
+    }
+
     void stop()
     {
         running = false;
@@ -684,6 +720,24 @@ void eQmlRenderer::sendKeyRelease(int key, int modifiers)
 {
     if (m_impl)
         m_impl->sendKey(key, modifiers, false);
+}
+
+bool eQmlRenderer::setStringProperty(const std::string &name,
+                                     const std::string &value)
+{
+    return m_impl && m_impl->setStringProperty(name, value);
+}
+
+bool eQmlRenderer::setIntProperty(const std::string &name, int value)
+{
+    return m_impl && m_impl->setIntProperty(name, value);
+}
+
+int eQmlRenderer::getIntProperty(const std::string &name,
+                                 int defaultValue) const
+{
+    return m_impl ? m_impl->getIntProperty(name, defaultValue)
+                  : defaultValue;
 }
 
 void eQmlRenderer::stop()
