@@ -360,10 +360,17 @@ public:
          * empty/black Enigma2 screen while waiting for the Python timer's
          * first processFrame() call.
          */
-        dirty = false;
-        control->polishItems();
-        control->sync();
-        control->render();
+        /*
+         * Two passes: text layout/polish may only settle after the first
+         * sync, so render once more before reading back the FBO.
+         */
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            dirty = false;
+            control->polishItems();
+            control->sync();
+            control->render();
+        }
         context->functions()->glFinish();
 
         QImage firstFrame = fbo->toImage();
@@ -378,7 +385,10 @@ public:
             return false;
         }
 
-        qInfo() << "[E2QML] First frame rendered:" << firstFrame.size();
+        qInfo() << "[E2QML] First frame rendered:" << firstFrame.size()
+                << "centre pixel: 0x"
+                << QString::number(
+                       firstFrame.pixel(firstFrame.rect().center()), 16);
 
         running = true;
         if (!present(firstFrame))
@@ -417,7 +427,10 @@ public:
     
         frame = frame.convertToFormat(
             QImage::Format_ARGB32_Premultiplied);
-    
+
+        /* Kept so processFrame() can re-present it after Enigma2 repaints. */
+        cachedFrame = frame;
+
         ePtr<gPixmap> pixmap = new gPixmap(
             eSize(displaySize.width(), displaySize.height()),
             32,
@@ -477,12 +490,7 @@ public:
     
         // Present framebuffer.
         painter.flush();
-    
-        qWarning() << "[E2QML] GDI full-screen blit submitted:"
-                   << displaySize.width()
-                   << "x"
-                   << displaySize.height();
-    
+
         return true;
     }
 
@@ -498,7 +506,19 @@ public:
         QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
 
         if (!dirty)
-            return true;
+        {
+            /*
+             * Static scene: nothing new to render, but an Enigma2 repaint
+             * of this screen is queued after our blit in the gRC opcode
+             * queue and erases it (eWidgetDesktop::paintBackground()
+             * clears the background region when the screen is shown).
+             * Re-present the cached frame so the QML blit stays the last
+             * writer on gMainDC.
+             */
+            if (cachedFrame.isNull())
+                return true;
+            return present(cachedFrame);
+        }
 
         if (!context->makeCurrent(surface))
             return fail(QStringLiteral(
@@ -586,6 +606,7 @@ public:
         width = 0;
         height = 0;
         dirty = false;
+        cachedFrame = QImage();
     }
 
     bool fail(const QString &message)
@@ -607,6 +628,7 @@ public:
     bool running;
     bool dirty;
     QString lastError;
+    QImage cachedFrame;
 };
 
 eQmlRenderer::eQmlRenderer()
