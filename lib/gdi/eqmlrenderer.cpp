@@ -395,57 +395,94 @@ public:
     bool present(const QImage &source)
     {
         ePtr<gMainDC> mainDc;
+    
         if (gMainDC::getInstance(mainDc) != 0)
             return fail(QStringLiteral(
                 "gMainDC disappeared while QML was running."));
-
+    
         const eSize displaySize = mainDc->size();
-        if (displaySize.width() <= 0 || displaySize.height() <= 0)
-            return fail(QStringLiteral("Invalid Enigma2 display size."));
-
+    
         QImage frame = source;
-        if (frame.size() != QSize(displaySize.width(), displaySize.height()))
+    
+        if (frame.size() != QSize(
+                displaySize.width(),
+                displaySize.height()))
         {
             frame = frame.scaled(
-                displaySize.width(), displaySize.height(),
-                Qt::IgnoreAspectRatio, Qt::FastTransformation);
+                displaySize.width(),
+                displaySize.height(),
+                Qt::IgnoreAspectRatio,
+                Qt::FastTransformation);
         }
-
-        frame = frame.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        if (frame.isNull())
-            return fail(QStringLiteral("Could not convert QML frame to ARGB32."));
-
+    
+        frame = frame.convertToFormat(
+            QImage::Format_ARGB32_Premultiplied);
+    
         ePtr<gPixmap> pixmap = new gPixmap(
             eSize(displaySize.width(), displaySize.height()),
-            32, gPixmap::accelNever);
-
+            32,
+            gPixmap::accelNever);
+    
         if (!pixmap || !pixmap->surface ||
-            !pixmap->surface->data || pixmap->surface->bpp != 32)
+            !pixmap->surface->data ||
+            pixmap->surface->bpp != 32)
         {
             return fail(QStringLiteral(
-                "Could not allocate a 32-bit Enigma2 output pixmap."));
+                "Could not allocate output pixmap."));
         }
-
+    
         gUnmanagedSurface *target = pixmap->surface;
-        const int requiredStride = displaySize.width() * 4;
-        if (target->stride < requiredStride)
+    
+        const int rowBytes = displaySize.width() * 4;
+    
+        if (target->stride < rowBytes)
             return fail(QStringLiteral(
-                "Enigma2 output stride is smaller than the 32-bit frame width."));
-
+                "Invalid GDI output stride."));
+    
         for (int y = 0; y < displaySize.height(); ++y)
         {
             unsigned char *dst =
-                static_cast<unsigned char *>(target->data) + y * target->stride;
-            const unsigned char *src = frame.constScanLine(y);
-            std::memcpy(dst, src, static_cast<size_t>(requiredStride));
+                static_cast<unsigned char *>(target->data)
+                + y * target->stride;
+    
+            const unsigned char *src =
+                frame.constScanLine(y);
+    
+            std::memcpy(dst, src, rowBytes);
         }
-
-        /* Present through Enigma2's normal GDI render queue. */
+    
+        /*
+         * Submit QML frame to Enigma2 GDI.
+         */
+    
         gPainter painter(mainDc);
+    
         const eRect fullScreen(
-            ePoint(0, 0), eSize(displaySize.width(), displaySize.height()));
-        painter.blit(pixmap.operator->(), fullScreen, fullScreen, 0);
+            ePoint(0, 0),
+            eSize(displaySize.width(), displaySize.height()));
+    
+        // Important: reset any previous drawing offset.
+        painter.resetOffset();
+    
+        // IMPORTANT FIX:
+        // Set a valid full-screen clipping region.
+        painter.resetClip(gRegion(fullScreen));
+    
+        // Draw QML framebuffer.
+        painter.blit(
+            pixmap.operator->(),
+            fullScreen,
+            fullScreen,
+            0);
+    
+        // Present framebuffer.
         painter.flush();
+    
+        qWarning() << "[E2QML] GDI full-screen blit submitted:"
+                   << displaySize.width()
+                   << "x"
+                   << displaySize.height();
+    
         return true;
     }
 
