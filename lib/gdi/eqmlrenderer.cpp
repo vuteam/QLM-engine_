@@ -31,3 +31,598 @@
 #include <cstring>
 #include <memory>
 #include <string>
+
+namespace
+{
+QGuiApplication *s_qtApplication = nullptr;
+
+bool ensureQtApplication(QString &error)
+{
+    /*
+     * Do not force QT_QUICK_BACKEND=opengl here. In Qt 5.15 the OpenGL
+     * scene graph is the normal backend when Qt Quick was built with OpenGL.
+     * Forcing a backend name can make Qt search for a platform plugin that
+     * is not installed on embedded OpenPLi images.
+     */
+    qunsetenv("QT_QUICK_BACKEND");
+
+    QCoreApplication *existing = QCoreApplication::instance();
+    if (existing)
+    {
+        QGuiApplication *gui = qobject_cast<QGuiApplication *>(existing);
+        if (!gui)
+        {
+            error = QStringLiteral(
+                "A non-GUI QCoreApplication already exists in Enigma2.");
+            return false;
+        }
+
+        s_qtApplication = gui;
+        return true;
+    }
+
+    /*
+     * E2QML currently uses an EGL offscreen surface and renders into an FBO.
+     * The QML window is controlled by QQuickRenderControl and is never shown
+     * as a second visible fullscreen window.
+     */
+    if (qgetenv("QT_QPA_PLATFORM").isEmpty())
+        qputenv("QT_QPA_PLATFORM", QByteArray("eglfs"));
+
+    qputenv("QT_QPA_EGLFS_INTEGRATION", QByteArray("none"));
+    qputenv("QT_QPA_EGLFS_DISABLE_INPUT", QByteArray("1"));
+
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
+
+    static int argc = 1;
+    static char arg0[] = "enigma2-qml";
+    static char *argv[] = { arg0, nullptr };
+
+    s_qtApplication = new QGuiApplication(argc, argv);
+    if (!s_qtApplication)
+    {
+        error = QStringLiteral("Could not create QGuiApplication.");
+        return false;
+    }
+
+    qInfo() << "[E2QML] QGuiApplication created; platform:"
+            << QGuiApplication::platformName();
+    return true;
+}
+
+QString componentErrors(const QQmlComponent &component)
+{
+    QStringList messages;
+    const QList<QQmlError> errors = component.errors();
+    for (const QQmlError &entry : errors)
+        messages << entry.toString();
+    return messages.join(QLatin1Char('\n'));
+}
+}
+
+class eQmlRenderer::Impl
+{
+public:
+    Impl()
+        : engine(nullptr), control(nullptr), window(nullptr), root(nullptr),
+          context(nullptr), surface(nullptr), fbo(nullptr), width(0), height(0),
+          running(false), dirty(false)
+    {
+    }
+
+    ~Impl()
+    {
+        stop();
+    }
+
+    bool createFramebuffer()
+    {
+        if (fbo)
+            return true;
+
+        if (!context || !context->isValid() ||
+            QOpenGLContext::currentContext() != context)
+        {
+            lastError = QStringLiteral(
+                "E2QML: Cannot create FBO without the E2QML GL context current.");
+            qWarning() << lastError;
+            return false;
+        }
+
+        QOpenGLFramebufferObjectFormat fboFormat;
+        fboFormat.setAttachment(
+            QOpenGLFramebufferObject::CombinedDepthStencil);
+        fboFormat.setInternalTextureFormat(GL_RGBA);
+        fboFormat.setSamples(0);
+
+        fbo = new QOpenGLFramebufferObject(
+            QSize(width, height), fboFormat);
+
+        if (!fbo || !fbo->isValid())
+        {
+            delete fbo;
+            fbo = nullptr;
+            lastError = QStringLiteral(
+                "E2QML: Could not allocate a valid Qt Quick framebuffer object.");
+            qWarning() << lastError;
+            return false;
+        }
+
+        window->setRenderTarget(fbo);
+
+        qInfo() << "[E2QML] FBO created:" << fbo->size()
+                << "texture:" << fbo->texture();
+        return true;
+    }
+
+    bool start(const std::string &qmlFile,
+               int requestedWidth,
+               int requestedHeight)
+    {
+        stop();
+        lastError.clear();
+
+        if (!ensureQtApplication(lastError))
+            return false;
+
+        ePtr<gMainDC> mainDc;
+        if (gMainDC::getInstance(mainDc) != 0)
+        {
+            lastError = QStringLiteral(
+                "Enigma2 main display (gMainDC) is not available.");
+            return false;
+        }
+
+        const eSize displaySize = mainDc->size();
+        width = requestedWidth > 0 ? requestedWidth : displaySize.width();
+        height = requestedHeight > 0 ? requestedHeight : displaySize.height();
+
+        if (width <= 0 || height <= 0)
+        {
+            lastError = QStringLiteral("Invalid QML output size.");
+            return false;
+        }
+
+        qInfo() << "[E2QML] Starting renderer:" << width << "x" << height;
+
+        QSurfaceFormat format;
+        format.setRenderableType(QSurfaceFormat::OpenGLES);
+        format.setVersion(2, 0);
+        format.setRedBufferSize(8);
+        format.setGreenBufferSize(8);
+        format.setBlueBufferSize(8);
+        format.setAlphaBufferSize(8);
+        format.setDepthBufferSize(0);
+        format.setStencilBufferSize(8);
+        format.setSwapBehavior(QSurfaceFormat::SingleBuffer);
+
+        context = new QOpenGLContext();
+        context->setFormat(format);
+
+        if (!context->create())
+        {
+            lastError = QStringLiteral(
+                "E2QML: QOpenGLContext::create() failed.");
+            qWarning() << lastError;
+            stop();
+            return false;
+        }
+
+        qInfo() << "[E2QML] OpenGL context created:" << context->format();
+
+        surface = new QOffscreenSurface();
+        surface->setFormat(context->format());
+        surface->create();
+
+        if (!surface->isValid())
+        {
+            lastError = QStringLiteral(
+                "E2QML: EGL offscreen surface is invalid.");
+            qWarning() << lastError;
+            stop();
+            return false;
+        }
+
+        if (!context->makeCurrent(surface))
+        {
+            lastError = QStringLiteral(
+                "E2QML: Could not make the EGL offscreen surface current.");
+            qWarning() << lastError;
+            stop();
+            return false;
+        }
+
+        control = new QQuickRenderControl();
+        window = new QQuickWindow(control);
+        window->setGeometry(0, 0, width, height);
+        window->setColor(QColor(0, 0, 0, 255));
+        window->setPersistentSceneGraph(true);
+        window->setPersistentOpenGLContext(true);
+
+        QObject::connect(control,
+            &QQuickRenderControl::renderRequested,
+            window,
+            [this]() { dirty = true; });
+
+        QObject::connect(control,
+            &QQuickRenderControl::sceneChanged,
+            window,
+            [this]() { dirty = true; });
+
+        /*
+         * Qt 5.15 expects the FBO to be created after the scene graph has
+         * initialized. Keep this signal connection before initialize().
+         */
+        QObject::connect(window,
+            &QQuickWindow::sceneGraphInitialized,
+            window,
+            [this]()
+            {
+                qInfo() << "[E2QML] Scene graph initialized";
+                if (!createFramebuffer())
+                    dirty = false;
+            });
+
+        QObject::connect(window,
+            &QQuickWindow::sceneGraphInvalidated,
+            window,
+            [this]()
+            {
+                qInfo() << "[E2QML] Scene graph invalidated";
+                delete fbo;
+                fbo = nullptr;
+            });
+
+        QObject::connect(window,
+            &QQuickWindow::sceneGraphError,
+            window,
+            [this](QQuickWindow::SceneGraphError error,
+                   const QString &message)
+            {
+                lastError = message;
+                qWarning() << "[E2QML] Scene graph error:" << error << message;
+            });
+
+        /* initialize() must be called with the GL context current. */
+        control->initialize(context);
+
+        /*
+         * Some Qt 5 platform builds emit sceneGraphInitialized during
+         * initialize(), others may defer it until synchronization. If the
+         * signal has not created the FBO yet, synchronize once and retry.
+         */
+        if (!fbo)
+        {
+            control->polishItems();
+            control->sync();
+        }
+        if (!fbo && !createFramebuffer())
+        {
+            if (lastError.isEmpty())
+                lastError = QStringLiteral(
+                    "E2QML: Scene graph initialized without an FBO.");
+            qWarning() << lastError;
+            context->doneCurrent();
+            stop();
+            return false;
+        }
+
+        engine = new QQmlEngine();
+        engine->addImportPath(QStringLiteral("/usr/lib/qt5/qml"));
+        engine->addImportPath(QStringLiteral("/usr/lib/qml"));
+
+        const QString localFile = QString::fromUtf8(qmlFile.c_str());
+        if (!QFileInfo::exists(localFile))
+        {
+            lastError = QStringLiteral("QML file does not exist: ") + localFile;
+            qWarning() << "[E2QML]" << lastError;
+            context->doneCurrent();
+            stop();
+            return false;
+        }
+
+        qInfo() << "[E2QML] Loading QML:" << localFile;
+        QQmlComponent component(engine, QUrl::fromLocalFile(localFile));
+        QObject *object = component.create();
+
+        if (!object)
+        {
+            lastError = componentErrors(component);
+            if (lastError.isEmpty())
+                lastError = QStringLiteral(
+                    "QQmlComponent::create() returned null.");
+            qWarning() << "[E2QML] QML creation failed:" << lastError;
+            context->doneCurrent();
+            stop();
+            return false;
+        }
+
+        root = qobject_cast<QQuickItem *>(object);
+        if (!root)
+        {
+            delete object;
+            lastError = QStringLiteral(
+                "The QML root object must inherit QQuickItem (Item or Rectangle).");
+            qWarning() << "[E2QML]" << lastError;
+            context->doneCurrent();
+            stop();
+            return false;
+        }
+
+        root->setParent(window);
+        root->setParentItem(window->contentItem());
+        root->setWidth(width);
+        root->setHeight(height);
+        root->forceActiveFocus();
+
+        /*
+         * Produce and present the first frame synchronously. This avoids an
+         * empty/black Enigma2 screen while waiting for the Python timer's
+         * first processFrame() call.
+         */
+        dirty = false;
+        control->polishItems();
+        control->sync();
+        control->render();
+        context->functions()->glFinish();
+
+        QImage firstFrame = fbo->toImage();
+        context->doneCurrent();
+
+        if (firstFrame.isNull())
+        {
+            lastError = QStringLiteral(
+                "E2QML: Initial framebuffer readback returned an empty image.");
+            qWarning() << lastError;
+            stop();
+            return false;
+        }
+
+        qInfo() << "[E2QML] First frame rendered:" << firstFrame.size();
+
+        running = true;
+        if (!present(firstFrame))
+        {
+            running = false;
+            stop();
+            return false;
+        }
+
+        qInfo() << "[E2QML] First frame presented through Enigma2 GDI";
+        return true;
+    }
+
+    bool present(const QImage &source)
+    {
+        ePtr<gMainDC> mainDc;
+        if (gMainDC::getInstance(mainDc) != 0)
+            return fail(QStringLiteral(
+                "gMainDC disappeared while QML was running."));
+
+        const eSize displaySize = mainDc->size();
+        if (displaySize.width() <= 0 || displaySize.height() <= 0)
+            return fail(QStringLiteral("Invalid Enigma2 display size."));
+
+        QImage frame = source;
+        if (frame.size() != QSize(displaySize.width(), displaySize.height()))
+        {
+            frame = frame.scaled(
+                displaySize.width(), displaySize.height(),
+                Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        }
+
+        frame = frame.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        if (frame.isNull())
+            return fail(QStringLiteral("Could not convert QML frame to ARGB32."));
+
+        ePtr<gPixmap> pixmap = new gPixmap(
+            eSize(displaySize.width(), displaySize.height()),
+            32, gPixmap::accelNever);
+
+        if (!pixmap || !pixmap->surface ||
+            !pixmap->surface->data || pixmap->surface->bpp != 32)
+        {
+            return fail(QStringLiteral(
+                "Could not allocate a 32-bit Enigma2 output pixmap."));
+        }
+
+        gUnmanagedSurface *target = pixmap->surface;
+        const int requiredStride = displaySize.width() * 4;
+        if (target->stride < requiredStride)
+            return fail(QStringLiteral(
+                "Enigma2 output stride is smaller than the 32-bit frame width."));
+
+        for (int y = 0; y < displaySize.height(); ++y)
+        {
+            unsigned char *dst =
+                static_cast<unsigned char *>(target->data) + y * target->stride;
+            const unsigned char *src = frame.constScanLine(y);
+            std::memcpy(dst, src, static_cast<size_t>(requiredStride));
+        }
+
+        /* Present through Enigma2's normal GDI render queue. */
+        gPainter painter(mainDc);
+        const eRect fullScreen(
+            ePoint(0, 0), eSize(displaySize.width(), displaySize.height()));
+        painter.blit(pixmap.operator->(), fullScreen, fullScreen, 0);
+        painter.flush();
+        return true;
+    }
+
+    bool processFrame()
+    {
+        if (!running || !s_qtApplication || !context || !surface ||
+            !control || !window || !fbo)
+        {
+            return false;
+        }
+
+        /* Process Qt timers, animations and queued QML events. */
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+
+        if (!dirty)
+            return true;
+
+        if (!context->makeCurrent(surface))
+            return fail(QStringLiteral(
+                "Could not make the Qt Quick EGL context current."));
+
+        /*
+         * Clear before rendering, not after it. If QML requests another frame
+         * during polish/sync/render, the signal can set dirty back to true.
+         */
+        dirty = false;
+
+        control->polishItems();
+        const bool synchronized = control->sync();
+        Q_UNUSED(synchronized);
+        control->render();
+
+        context->functions()->glFinish();
+        QImage frame = fbo->toImage();
+        context->doneCurrent();
+
+        if (frame.isNull())
+            return fail(QStringLiteral(
+                "QOpenGLFramebufferObject::toImage() returned an empty frame."));
+
+        return present(frame);
+    }
+
+    void sendKey(int key, int modifiers, bool pressed)
+    {
+        if (!running || !window)
+            return;
+
+        QKeyEvent event(
+            pressed ? QEvent::KeyPress : QEvent::KeyRelease,
+            key,
+            static_cast<Qt::KeyboardModifiers>(modifiers));
+
+        QCoreApplication::sendEvent(window, &event);
+        dirty = true;
+    }
+
+    void stop()
+    {
+        running = false;
+
+        if (context && surface && context->isValid() &&
+            context->makeCurrent(surface))
+        {
+            if (window)
+                window->setRenderTarget(
+                    static_cast<QOpenGLFramebufferObject *>(nullptr));
+
+            if (control)
+                control->invalidate();
+
+            context->functions()->glFinish();
+            context->doneCurrent();
+        }
+        else if (control)
+        {
+            qWarning() << "[E2QML] Stop: GL context was not current;"
+                       << "releasing Qt Quick objects best-effort.";
+        }
+
+        /* sceneGraphInvalidated may already have deleted the FBO. */
+        delete fbo;
+        fbo = nullptr;
+
+        delete window;
+        window = nullptr;
+        root = nullptr;
+
+        delete control;
+        control = nullptr;
+
+        delete engine;
+        engine = nullptr;
+
+        delete surface;
+        surface = nullptr;
+
+        delete context;
+        context = nullptr;
+
+        width = 0;
+        height = 0;
+        dirty = false;
+    }
+
+    bool fail(const QString &message)
+    {
+        lastError = message;
+        qWarning() << "[E2QML]" << message;
+        return false;
+    }
+
+    QQmlEngine *engine;
+    QQuickRenderControl *control;
+    QQuickWindow *window;
+    QQuickItem *root;
+    QOpenGLContext *context;
+    QOffscreenSurface *surface;
+    QOpenGLFramebufferObject *fbo;
+    int width;
+    int height;
+    bool running;
+    bool dirty;
+    QString lastError;
+};
+
+eQmlRenderer::eQmlRenderer()
+    : m_impl(new Impl())
+{
+}
+
+eQmlRenderer::~eQmlRenderer()
+{
+    delete m_impl;
+    m_impl = nullptr;
+}
+
+bool eQmlRenderer::start(
+    const std::string &qmlFile, int width, int height)
+{
+    return m_impl && m_impl->start(qmlFile, width, height);
+}
+
+bool eQmlRenderer::processFrame()
+{
+    return m_impl && m_impl->processFrame();
+}
+
+void eQmlRenderer::sendKeyPress(int key, int modifiers)
+{
+    if (m_impl)
+        m_impl->sendKey(key, modifiers, true);
+}
+
+void eQmlRenderer::sendKeyRelease(int key, int modifiers)
+{
+    if (m_impl)
+        m_impl->sendKey(key, modifiers, false);
+}
+
+void eQmlRenderer::stop()
+{
+    if (m_impl)
+        m_impl->stop();
+}
+
+bool eQmlRenderer::isRunning() const
+{
+    return m_impl && m_impl->running;
+}
+
+std::string eQmlRenderer::lastError() const
+{
+    if (!m_impl)
+        return std::string("E2QML renderer implementation is unavailable.");
+
+    const QByteArray encoded = m_impl->lastError.toUtf8();
+    return std::string(
+        encoded.constData(), static_cast<size_t>(encoded.size()));
+}
