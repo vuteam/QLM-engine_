@@ -37,6 +37,7 @@ QGuiApplication *s_qtApplication = nullptr;
 
 bool ensureQtApplication(QString &error)
 {
+	qunsetenv("QT_QUICK_BACKEND");
 	QCoreApplication *existing = QCoreApplication::instance();
 	if (existing)
 	{
@@ -55,7 +56,7 @@ bool ensureQtApplication(QString &error)
 		qputenv("QT_QPA_PLATFORM", QByteArray("eglfs"));
 	qputenv("QT_QPA_EGLFS_INTEGRATION", QByteArray("none"));
 	qputenv("QT_QPA_EGLFS_DISABLE_INPUT", QByteArray("1"));
-	qputenv("QT_QUICK_BACKEND", QByteArray("opengl"));
+	//qputenv("QT_QUICK_BACKEND", QByteArray("opengl"));
 
 	QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
 
