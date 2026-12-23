@@ -30,6 +30,16 @@ public:
 	void sendKeyPress(int key, int modifiers = 0);
 	void sendKeyRelease(int key, int modifiers = 0);
 
+	/*
+	 * Read/write properties declared by the QML root object, so Python
+	 * screens can pass data into QML (e.g. menu entry names) and read
+	 * results back (e.g. the selected index) without a second source
+	 * of truth in Python.
+	 */
+	bool setStringProperty(const std::string &name, const std::string &value);
+	bool setIntProperty(const std::string &name, int value);
+	int getIntProperty(const std::string &name, int defaultValue = 0) const;
+
 	void stop();
 	bool isRunning() const;
 	std::string lastError() const;
