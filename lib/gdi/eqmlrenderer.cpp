@@ -540,12 +540,17 @@ public:
             QImage::Format_ARGB32_Premultiplied);
 
         /* Kept so processFrame() can re-present it after Enigma2 repaints. */
+        const bool sameFrame = cachedPixmap
+            && cachedFrame.cacheKey() == frame.cacheKey();
         cachedFrame = frame;
 
-        ePtr<gPixmap> pixmap = new gPixmap(
+        if (sameFrame && !submit)
+            return true;
+
+        ePtr<gPixmap> pixmap = sameFrame ? cachedPixmap : ePtr<gPixmap>(new gPixmap(
             eSize(displaySize.width(), displaySize.height()),
             32,
-            gPixmap::accelNever);
+            gPixmap::accelNever));
     
         if (!pixmap || !pixmap->surface ||
             !pixmap->surface->data ||
@@ -563,7 +568,9 @@ public:
             return fail(QStringLiteral(
                 "Invalid GDI output stride."));
     
-        for (int y = 0; y < displaySize.height(); ++y)
+        /* Zero iterations when re-presenting the identical frame. */
+        for (int y = sameFrame ? displaySize.height() : 0;
+             y < displaySize.height(); ++y)
         {
             unsigned char *dst =
                 static_cast<unsigned char *>(target->data)
@@ -578,6 +585,8 @@ public:
         /* Latest frame as pixmap, also when not submitting it: Python
          * can present it through an ePixmap widget in the paint pass. */
         cachedPixmap = pixmap;
+        if (!sameFrame)
+            ++frameSerialValue;
 
         if (!submit)
             return true;
@@ -806,6 +815,7 @@ public:
     QString lastError;
     QImage cachedFrame;
     ePtr<gPixmap> cachedPixmap;
+    int frameSerialValue = 0;
 };
 
 eQmlRenderer::eQmlRenderer()
@@ -873,6 +883,11 @@ void eQmlRenderer::getPixmap(ePtr<gPixmap> &pixmap)
         m_impl->getPixmap(pixmap);
     else
         pixmap = nullptr;
+}
+
+int eQmlRenderer::frameSerial() const
+{
+    return m_impl ? m_impl->frameSerialValue : 0;
 }
 
 void eQmlRenderer::stop()
