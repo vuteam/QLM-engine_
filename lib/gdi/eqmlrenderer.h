@@ -64,6 +64,14 @@ public:
 	 */
 	void getPixmap(ePtr<gPixmap> &SWIG_OUTPUT);
 
+	/*
+	 * Render a rounded-rectangle outline (transparent interior, white
+	 * border) with GLES into a small 32bpp gPixmap. Used for lightweight
+	 * focus overlays that move without re-rendering the whole QML scene.
+	 */
+	void createBorderPixmap(ePtr<gPixmap> &SWIG_OUTPUT, int width, int height,
+	                        int radius, int thickness);
+
 	/* Monotonic counter, incremented whenever a new frame pixmap is
 	 * built. Lets callers skip re-attaching an unchanged frame. */
 	int frameSerial() const;
