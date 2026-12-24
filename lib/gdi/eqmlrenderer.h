@@ -23,8 +23,14 @@ public:
 	 */
 	bool start(const std::string &qmlFile, int width = 0, int height = 0);
 
-	/* Process Qt events, advance QML animations, render and present one frame. */
-	bool processFrame();
+	/*
+	 * Process Qt events, advance QML animations, render and present one
+	 * frame. With submit=false the frame is only cached (for a later
+	 * processFrame() call to blit), which lets callers render the first
+	 * frame before their screen is shown and blit it immediately after
+	 * the screen's first paint, instead of rendering at that point.
+	 */
+	bool processFrame(bool submit = true);
 
 	/* Forward a Qt key event to the QML scene (Qt::Key_* numeric values). */
 	void sendKeyPress(int key, int modifiers = 0);
@@ -39,6 +45,8 @@ public:
 	bool setStringProperty(const std::string &name, const std::string &value);
 	bool setIntProperty(const std::string &name, int value);
 	int getIntProperty(const std::string &name, int defaultValue = 0) const;
+	std::string getStringProperty(const std::string &name,
+	                              const std::string &defaultValue = std::string()) const;
 
 	void stop();
 	bool isRunning() const;
