@@ -30,6 +30,7 @@
 #include <QVariant>
 #include <QUrl>
 #include <QDebug>
+#include <QDateTime>
 
 #include <cstring>
 #include <map>
