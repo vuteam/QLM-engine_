@@ -1,6 +1,8 @@
 #ifndef __lib_gdi_eqmlrenderer_h
 #define __lib_gdi_eqmlrenderer_h
 
+#include <lib/gdi/gpixmap.h>
+
 #include <string>
 
 /*
@@ -53,6 +55,14 @@ public:
 	int getIntProperty(const std::string &name, int defaultValue = 0) const;
 	std::string getStringProperty(const std::string &name,
 	                              const std::string &defaultValue = std::string()) const;
+
+	/*
+	 * The most recently rendered frame as a gPixmap (or null). Lets
+	 * Python present frames through a regular ePixmap widget, so they
+	 * are drawn inside Enigma2's own paint pass (no direct blit, no
+	 * intermediate frame visible between paint and blit).
+	 */
+	void getPixmap(ePtr<gPixmap> &SWIG_OUTPUT);
 
 	void stop();
 	bool isRunning() const;
