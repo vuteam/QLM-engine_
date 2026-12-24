@@ -64,6 +64,10 @@ public:
 	 */
 	void getPixmap(ePtr<gPixmap> &SWIG_OUTPUT);
 
+	/* Monotonic counter, incremented whenever a new frame pixmap is
+	 * built. Lets callers skip re-attaching an unchanged frame. */
+	int frameSerial() const;
+
 	void stop();
 	bool isRunning() const;
 	std::string lastError() const;
