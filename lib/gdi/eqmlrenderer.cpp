@@ -274,7 +274,10 @@ public:
         control = new QQuickRenderControl();
         window = new QQuickWindow(control);
         window->setGeometry(0, 0, width, height);
-        window->setColor(QColor(0, 0, 0, 255));
+        /* Transparent clear: areas no QML item paints keep alpha=0 in
+         * the framebuffer, so the hardware video plane below the OSD
+         * (the running channel) shows through there. */
+        window->setColor(QColor(0, 0, 0, 0));
         window->setPersistentSceneGraph(true);
         window->setPersistentOpenGLContext(true);
 
