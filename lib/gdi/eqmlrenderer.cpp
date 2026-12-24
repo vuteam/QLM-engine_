@@ -32,12 +32,25 @@
 #include <QDebug>
 
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 
 namespace
 {
 QGuiApplication *s_qtApplication = nullptr;
+
+/*
+ * Warm-start cache, intentionally kept alive for the process lifetime:
+ * recreating the GL context, QQmlEngine and compiled QML component on
+ * every screen open costs hundreds of milliseconds on embedded GPUs.
+ * Keyed by path + size + modification time so edited QML files are
+ * never served stale.
+ */
+QOpenGLContext *s_sharedContext = nullptr;
+QOffscreenSurface *s_sharedSurface = nullptr;
+QQmlEngine *s_sharedEngine = nullptr;
+std::map<std::string, QQmlComponent *> s_components;
 
 bool ensureQtApplication(QString &error)
 {
@@ -196,7 +209,8 @@ public:
 
     bool start(const std::string &qmlFile,
                int requestedWidth,
-               int requestedHeight)
+               int requestedHeight,
+               bool renderFirstFrame)
     {
         stop();
         lastError.clear();
@@ -235,31 +249,51 @@ public:
         format.setStencilBufferSize(8);
         format.setSwapBehavior(QSurfaceFormat::SingleBuffer);
 
-        context = new QOpenGLContext();
-        context->setFormat(format);
-
-        if (!context->create())
+        if (s_sharedContext && s_sharedContext->isValid())
         {
-            lastError = QStringLiteral(
-                "E2QML: QOpenGLContext::create() failed.");
-            qWarning() << lastError;
-            stop();
-            return false;
+            context = s_sharedContext;
+        }
+        else
+        {
+            context = new QOpenGLContext();
+            context->setFormat(format);
+
+            if (!context->create())
+            {
+                lastError = QStringLiteral(
+                    "E2QML: QOpenGLContext::create() failed.");
+                qWarning() << lastError;
+                delete context;
+                context = nullptr;
+                stop();
+                return false;
+            }
+            s_sharedContext = context;
         }
 
         qInfo() << "[E2QML] OpenGL context created:" << context->format();
 
-        surface = new QOffscreenSurface();
-        surface->setFormat(context->format());
-        surface->create();
-
-        if (!surface->isValid())
+        if (s_sharedSurface && s_sharedSurface->isValid())
         {
-            lastError = QStringLiteral(
-                "E2QML: EGL offscreen surface is invalid.");
-            qWarning() << lastError;
-            stop();
-            return false;
+            surface = s_sharedSurface;
+        }
+        else
+        {
+            surface = new QOffscreenSurface();
+            surface->setFormat(context->format());
+            surface->create();
+
+            if (!surface->isValid())
+            {
+                lastError = QStringLiteral(
+                    "E2QML: EGL offscreen surface is invalid.");
+                qWarning() << lastError;
+                delete surface;
+                surface = nullptr;
+                stop();
+                return false;
+            }
+            s_sharedSurface = surface;
         }
 
         if (!context->makeCurrent(surface))
@@ -349,9 +383,17 @@ public:
             return false;
         }
 
-        engine = new QQmlEngine();
-        engine->addImportPath(QStringLiteral("/usr/lib/qt5/qml"));
-        engine->addImportPath(QStringLiteral("/usr/lib/qml"));
+        if (s_sharedEngine)
+        {
+            engine = s_sharedEngine;
+        }
+        else
+        {
+            engine = new QQmlEngine();
+            engine->addImportPath(QStringLiteral("/usr/lib/qt5/qml"));
+            engine->addImportPath(QStringLiteral("/usr/lib/qml"));
+            s_sharedEngine = engine;
+        }
 
         const QString localFile = QString::fromUtf8(qmlFile.c_str());
         if (!QFileInfo::exists(localFile))
@@ -364,12 +406,25 @@ public:
         }
 
         qInfo() << "[E2QML] Loading QML:" << localFile;
-        QQmlComponent component(engine, QUrl::fromLocalFile(localFile));
-        QObject *object = component.create();
+        const QFileInfo qmlInfo(localFile);
+        const std::string componentKey = qmlFile + "#"
+            + std::to_string(qmlInfo.size()) + "#"
+            + qmlInfo.lastModified().toString(Qt::ISODateWithMs).toUtf8().constData();
+        QQmlComponent *componentPtr = nullptr;
+        const auto cachedComponent = s_components.find(componentKey);
+        if (cachedComponent != s_components.end())
+            componentPtr = cachedComponent->second;
+        else
+        {
+            componentPtr = new QQmlComponent(
+                engine, QUrl::fromLocalFile(localFile));
+            s_components[componentKey] = componentPtr;
+        }
+        QObject *object = componentPtr->create();
 
         if (!object)
         {
-            lastError = componentErrors(component);
+            lastError = componentErrors(*componentPtr);
             if (lastError.isEmpty())
                 lastError = QStringLiteral(
                     "QQmlComponent::create() returned null.");
@@ -396,6 +451,14 @@ public:
         root->setWidth(width);
         root->setHeight(height);
         root->forceActiveFocus();
+
+        if (!renderFirstFrame)
+        {
+            /* Caller renders the populated first frame itself, e.g. via
+             * processFrame(false) after setting QML properties. */
+            running = true;
+            return true;
+        }
 
         /*
          * Produce and present the first frame synchronously. This avoids an
@@ -695,13 +758,14 @@ public:
         delete control;
         control = nullptr;
 
-        delete engine;
+        /*
+         * Engine, GL context, offscreen surface and compiled QML
+         * components are shared (see warm-start cache above) and are
+         * intentionally kept alive for the next start(). Only detach
+         * them from this instance here.
+         */
         engine = nullptr;
-
-        delete surface;
         surface = nullptr;
-
-        delete context;
         context = nullptr;
 
         width = 0;
@@ -744,9 +808,9 @@ eQmlRenderer::~eQmlRenderer()
 }
 
 bool eQmlRenderer::start(
-    const std::string &qmlFile, int width, int height)
+    const std::string &qmlFile, int width, int height, bool renderFirstFrame)
 {
-    return m_impl && m_impl->start(qmlFile, width, height);
+    return m_impl && m_impl->start(qmlFile, width, height, renderFirstFrame);
 }
 
 bool eQmlRenderer::processFrame(bool submit)
