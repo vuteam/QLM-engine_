@@ -7,6 +7,7 @@
 
 #include <QByteArray>
 #include <QColor>
+#include <QDateTime>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFileInfo>
@@ -30,7 +31,6 @@
 #include <QVariant>
 #include <QUrl>
 #include <QDebug>
-#include <QDateTime>
 
 #include <cstring>
 #include <map>
@@ -542,9 +542,6 @@ public:
         /* Kept so processFrame() can re-present it after Enigma2 repaints. */
         cachedFrame = frame;
 
-        if (!submit)
-            return true;
-
         ePtr<gPixmap> pixmap = new gPixmap(
             eSize(displaySize.width(), displaySize.height()),
             32,
@@ -577,7 +574,14 @@ public:
     
             std::memcpy(dst, src, rowBytes);
         }
-    
+
+        /* Latest frame as pixmap, also when not submitting it: Python
+         * can present it through an ePixmap widget in the paint pass. */
+        cachedPixmap = pixmap;
+
+        if (!submit)
+            return true;
+
         /*
          * Submit QML frame to Enigma2 GDI.
          */
@@ -725,6 +729,11 @@ public:
                            static_cast<size_t>(encoded.size()));
     }
 
+    void getPixmap(ePtr<gPixmap> &out)
+    {
+        out = cachedPixmap;
+    }
+
     void stop()
     {
         running = false;
@@ -773,6 +782,7 @@ public:
         height = 0;
         dirty = false;
         cachedFrame = QImage();
+        cachedPixmap = nullptr;
     }
 
     bool fail(const QString &message)
@@ -795,6 +805,7 @@ public:
     bool dirty;
     QString lastError;
     QImage cachedFrame;
+    ePtr<gPixmap> cachedPixmap;
 };
 
 eQmlRenderer::eQmlRenderer()
@@ -854,6 +865,14 @@ std::string eQmlRenderer::getStringProperty(
 {
     return m_impl ? m_impl->getStringProperty(name, defaultValue)
                   : defaultValue;
+}
+
+void eQmlRenderer::getPixmap(ePtr<gPixmap> &pixmap)
+{
+    if (m_impl)
+        m_impl->getPixmap(pixmap);
+    else
+        pixmap = nullptr;
 }
 
 void eQmlRenderer::stop()
