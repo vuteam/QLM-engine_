@@ -662,7 +662,8 @@ public:
         Q_UNUSED(synchronized);
         control->render();
 
-        context->functions()->glFinish();
+        /* No glFinish() here: toImage() readback synchronizes implicitly,
+         * and an extra finish stalls every animated frame. */
         QImage frame = fbo->toImage();
         context->doneCurrent();
 
