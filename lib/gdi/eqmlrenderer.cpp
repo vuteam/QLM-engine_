@@ -503,7 +503,7 @@ public:
         return true;
     }
 
-    bool processFrame()
+    bool processFrame(bool submit)
     {
         if (!running || !s_qtApplication || !context || !surface ||
             !control || !window || !fbo)
@@ -526,7 +526,7 @@ public:
              */
             if (cachedFrame.isNull())
                 return true;
-            return present(cachedFrame);
+            return present(cachedFrame, submit);
         }
 
         if (!context->makeCurrent(surface))
@@ -552,7 +552,10 @@ public:
             return fail(QStringLiteral(
                 "QOpenGLFramebufferObject::toImage() returned an empty frame."));
 
-        return present(frame);
+        const bool presented = present(frame, submit);
+        if (presented && !submit)
+            dirty = false; /* cached frame is current; next tick only blits */
+        return presented;
     }
 
     void sendKey(int key, int modifiers, bool pressed)
@@ -602,6 +605,19 @@ public:
             return defaultValue;
         const QVariant value = root->property(name.c_str());
         return value.isValid() ? value.toInt() : defaultValue;
+    }
+
+    std::string getStringProperty(const std::string &name,
+                                  const std::string &defaultValue) const
+    {
+        if (!root)
+            return defaultValue;
+        const QVariant value = root->property(name.c_str());
+        if (!value.isValid())
+            return defaultValue;
+        const QByteArray encoded = value.toString().toUtf8();
+        return std::string(encoded.constData(),
+                           static_cast<size_t>(encoded.size()));
     }
 
     void stop()
@@ -692,9 +708,9 @@ bool eQmlRenderer::start(
     return m_impl && m_impl->start(qmlFile, width, height);
 }
 
-bool eQmlRenderer::processFrame()
+bool eQmlRenderer::processFrame(bool submit)
 {
-    return m_impl && m_impl->processFrame();
+    return m_impl && m_impl->processFrame(submit);
 }
 
 void eQmlRenderer::sendKeyPress(int key, int modifiers)
@@ -724,6 +740,13 @@ int eQmlRenderer::getIntProperty(const std::string &name,
                                  int defaultValue) const
 {
     return m_impl ? m_impl->getIntProperty(name, defaultValue)
+                  : defaultValue;
+}
+
+std::string eQmlRenderer::getStringProperty(
+    const std::string &name, const std::string &defaultValue) const
+{
+    return m_impl ? m_impl->getStringProperty(name, defaultValue)
                   : defaultValue;
 }
 
