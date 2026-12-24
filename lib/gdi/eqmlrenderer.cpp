@@ -10,6 +10,8 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -70,6 +72,15 @@ bool ensureQtApplication(QString &error)
     if (qgetenv("QT_QPA_PLATFORM").isEmpty())
         qputenv("QT_QPA_PLATFORM", QByteArray("eglfs"));
 
+    /*
+     * Embedded images ship no fonts in /usr/lib/fonts, which is where
+     * Qt's platform font database looks by default - with no fonts at
+     * all, QML Text renders nothing. Enigma2's own fonts are already
+     * installed in /usr/share/enigma2/fonts, so point Qt there.
+     */
+    if (qgetenv("QT_QPA_FONTDIR").isEmpty())
+        qputenv("QT_QPA_FONTDIR", QByteArray("/usr/share/enigma2/fonts"));
+
     qputenv("QT_QPA_EGLFS_INTEGRATION", QByteArray("none"));
     qputenv("QT_QPA_EGLFS_DISABLE_INPUT", QByteArray("1"));
 
@@ -88,6 +99,33 @@ bool ensureQtApplication(QString &error)
 
     qInfo() << "[E2QML] QGuiApplication created; platform:"
             << QGuiApplication::platformName();
+
+    /* Register Enigma2's fonts explicitly as application fonts, too. */
+    static const char *fontFiles[] = {
+        "/usr/share/enigma2/fonts/DejaVuSans.ttf",
+        "/usr/share/enigma2/fonts/LiberationSans-Regular.ttf",
+        "/usr/share/enigma2/fonts/LiberationSans-Bold.ttf",
+        "/usr/share/enigma2/fonts/LiberationSans-Italic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/lib/fonts/DejaVuSans.ttf",
+    };
+    QStringList families;
+    for (const char *file : fontFiles)
+    {
+        if (!QFileInfo::exists(file))
+            continue;
+        const int id = QFontDatabase::addApplicationFont(file);
+        if (id >= 0)
+            families << QFontDatabase::applicationFontFamilies(id);
+    }
+    if (!families.isEmpty())
+    {
+        const QString preferred = families.contains("DejaVu Sans")
+            ? QStringLiteral("DejaVu Sans") : families.first();
+        QGuiApplication::setFont(QFont(preferred));
+        qInfo() << "[E2QML] Fonts loaded:" << families
+                << "default font:" << preferred;
+    }
     return true;
 }
 
