@@ -21,6 +21,9 @@
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QOpenGLFunctions>
+#include <QOpenGLShaderProgram>
+#include <QPainter>
+#include <QPen>
 #include <QQuickItem>
 #include <QQuickRenderControl>
 #include <QQuickWindow>
@@ -36,10 +39,172 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace
 {
 QGuiApplication *s_qtApplication = nullptr;
+
+/*
+ * GPU overlay helper for lightweight focus borders. A rounded-rectangle
+ * outline is rendered by GLES into a small FBO and read back as a small
+ * RGBA buffer. Kept for the process lifetime (shared GL context).
+ */
+QOpenGLShaderProgram *s_borderProgram = nullptr;
+GLuint s_borderFbo = 0;
+GLuint s_borderTexture = 0;
+
+bool ensureBorderProgram()
+{
+    if (s_borderProgram && s_borderProgram->isLinked())
+        return true;
+    delete s_borderProgram;
+    s_borderProgram = new QOpenGLShaderProgram();
+    static const char *vertexSource =
+        "attribute vec2 aPos;\n"
+        "uniform vec2 uSize;\n"
+        "varying vec2 vPos;\n"
+        "void main() {\n"
+        "    vPos = (aPos * 0.5 + 0.5) * uSize;\n"
+        "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
+        "}\n";
+    static const char *fragmentSource =
+        "precision mediump float;\n"
+        "varying vec2 vPos;\n"
+        "uniform vec2 uSize;\n"
+        "uniform float uRadius;\n"
+        "uniform float uThickness;\n"
+        "float roundedBox(vec2 p, vec2 b, float r) {\n"
+        "    vec2 q = abs(p) - b + vec2(r);\n"
+        "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+        "}\n"
+        "void main() {\n"
+        "    vec2 p = vPos - uSize * 0.5;\n"
+        "    float d = roundedBox(p, uSize * 0.5, uRadius);\n"
+        "    float outer = 1.0 - smoothstep(-0.75, 0.75, d);\n"
+        "    float inner = 1.0 - smoothstep(-0.75, 0.75, d + uThickness);\n"
+        "    float alpha = clamp(outer - inner, 0.0, 1.0);\n"
+        "    gl_FragColor = vec4(1.0, 1.0, 1.0, alpha);\n"
+        "}\n";
+    s_borderProgram->bindAttributeLocation("aPos", 0);
+    if (!s_borderProgram->addShaderFromSourceCode(
+            QOpenGLShader::Vertex, vertexSource) ||
+        !s_borderProgram->addShaderFromSourceCode(
+            QOpenGLShader::Fragment, fragmentSource) ||
+        !s_borderProgram->link())
+    {
+        qWarning() << "[E2QML] Border shader failed:"
+                   << s_borderProgram->log();
+        delete s_borderProgram;
+        s_borderProgram = nullptr;
+        return false;
+    }
+    return true;
+}
+
+bool renderBorderRgba(QOpenGLContext *ctx, int w, int h, int radius,
+                      int thickness, std::vector<unsigned char> &pixels)
+{
+    if (!ctx || !ctx->isValid() || !ensureBorderProgram())
+        return false;
+
+    QOpenGLFunctions *f = ctx->functions();
+    GLint prevFbo = 0;
+    GLint prevViewport[4] = { 0, 0, 0, 0 };
+    f->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    f->glGetIntegerv(GL_VIEWPORT, prevViewport);
+
+    if (!s_borderFbo || !s_borderTexture)
+    {
+        f->glGenTextures(1, &s_borderTexture);
+        f->glBindTexture(GL_TEXTURE_2D, s_borderTexture);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        f->glGenFramebuffers(1, &s_borderFbo);
+        f->glBindFramebuffer(GL_FRAMEBUFFER, s_borderFbo);
+        f->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                  GL_TEXTURE_2D, s_borderTexture, 0);
+    }
+    else
+    {
+        f->glBindTexture(GL_TEXTURE_2D, s_borderTexture);
+        f->glBindFramebuffer(GL_FRAMEBUFFER, s_borderFbo);
+    }
+
+    f->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
+                    GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    bool ok = f->glCheckFramebufferStatus(GL_FRAMEBUFFER) ==
+              GL_FRAMEBUFFER_COMPLETE;
+    if (ok)
+    {
+        f->glViewport(0, 0, w, h);
+        f->glDisable(GL_BLEND);
+        f->glDisable(GL_DEPTH_TEST);
+        f->glDisable(GL_STENCIL_TEST);
+        f->glDisable(GL_SCISSOR_TEST);
+        f->glDisable(GL_CULL_FACE);
+        f->glDisable(GL_DITHER);
+        f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        f->glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        f->glClear(GL_COLOR_BUFFER_BIT);
+
+        static const GLfloat vertices[] = {
+            -1.0f, -1.0f,  1.0f, -1.0f,  -1.0f, 1.0f,  1.0f, 1.0f
+        };
+        QOpenGLShaderProgram *program = s_borderProgram;
+        if (program->bind())
+        {
+            program->setUniformValue("uSize", (GLfloat)w, (GLfloat)h);
+            program->setUniformValue("uRadius", (GLfloat)radius);
+            program->setUniformValue("uThickness", (GLfloat)thickness);
+            int loc = program->attributeLocation("aPos");
+            program->enableAttributeArray(loc);
+            program->setAttributeArray(loc, vertices, 2);
+            f->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            program->disableAttributeArray(loc);
+            program->release();
+
+            pixels.resize(static_cast<size_t>(w) * h * 4);
+            f->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            f->glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                            pixels.data());
+        }
+        else
+            ok = false;
+    }
+
+    f->glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+    f->glViewport(prevViewport[0], prevViewport[1],
+                  prevViewport[2], prevViewport[3]);
+    return ok;
+}
+
+bool renderBorderCpu(int w, int h, int radius, int thickness,
+                     std::vector<unsigned char> &pixels)
+{
+    QImage image(w, h, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(Qt::NoBrush);
+    QPen pen(QColor(255, 255, 255));
+    pen.setWidth(thickness);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    const qreal half = thickness / 2.0;
+    painter.drawRoundedRect(
+        QRectF(half, half, w - thickness, h - thickness), radius, radius);
+    painter.end();
+    const int rowBytes = w * 4;
+    pixels.resize(static_cast<size_t>(h) * rowBytes);
+    for (int y = 0; y < h; ++y)
+        memcpy(pixels.data() + static_cast<size_t>(y) * rowBytes,
+               image.constScanLine(y), rowBytes);
+    return true;
+}
 
 /*
  * Warm-start cache, intentionally kept alive for the process lifetime:
@@ -744,6 +909,58 @@ public:
         out = cachedPixmap;
     }
 
+    void createBorderPixmap(ePtr<gPixmap> &out,
+                            int w, int h, int radius, int thickness)
+    {
+        out = nullptr;
+        if (w <= 0 || h <= 0)
+            return;
+        const int maxInset = (w < h ? w : h) / 2;
+        if (thickness < 1)
+            thickness = 1;
+        if (thickness > maxInset && maxInset > 0)
+            thickness = maxInset;
+        if (radius < 0)
+            radius = 0;
+        if (radius > maxInset)
+            radius = maxInset;
+
+        std::vector<unsigned char> pixels;
+        bool ok = false;
+        if (context && surface && context->isValid() &&
+            context->makeCurrent(surface))
+        {
+            ok = renderBorderRgba(context, w, h, radius, thickness, pixels);
+            context->doneCurrent();
+        }
+        if (!ok)
+            ok = renderBorderCpu(w, h, radius, thickness, pixels);
+        if (!ok)
+            return;
+
+        const int rowBytes = w * 4;
+        if (pixels.size() < static_cast<size_t>(rowBytes) * h)
+            return;
+
+        ePtr<gPixmap> pixmap = new gPixmap(
+            eSize(w, h), 32, gPixmap::accelNever);
+        if (!pixmap || !pixmap->surface ||
+            !pixmap->surface->data || pixmap->surface->bpp != 32)
+            return;
+        gUnmanagedSurface *target = pixmap->surface;
+        if (target->stride < rowBytes)
+            return;
+        /* The shader writes straight white with coverage alpha; white is
+         * byte-order independent, so the buffer maps directly to the
+         * 32bpp surface layout. */
+        for (int y = 0; y < h; ++y)
+            memcpy(static_cast<unsigned char *>(target->data)
+                       + y * target->stride,
+                   pixels.data() + static_cast<size_t>(y) * rowBytes,
+                   rowBytes);
+        out = pixmap;
+    }
+
     void stop()
     {
         running = false;
@@ -882,6 +1099,15 @@ void eQmlRenderer::getPixmap(ePtr<gPixmap> &pixmap)
 {
     if (m_impl)
         m_impl->getPixmap(pixmap);
+    else
+        pixmap = nullptr;
+}
+
+void eQmlRenderer::createBorderPixmap(ePtr<gPixmap> &pixmap, int w, int h,
+                                      int radius, int thickness)
+{
+    if (m_impl)
+        m_impl->createBorderPixmap(pixmap, w, h, radius, thickness);
     else
         pixmap = nullptr;
 }
