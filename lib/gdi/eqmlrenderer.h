@@ -21,7 +21,13 @@ public:
 	 * the resulting frame through Enigma2's gMainDC/gPainter path.
 	 * width/height <= 0 means use the current Enigma2 framebuffer size.
 	 */
-	bool start(const std::string &qmlFile, int width = 0, int height = 0);
+	/*
+	 * With renderFirstFrame=false, start() only loads the QML (no
+	 * render/readback); the caller sets properties and renders the
+	 * populated first frame via processFrame(false).
+	 */
+	bool start(const std::string &qmlFile, int width = 0, int height = 0,
+	           bool renderFirstFrame = true);
 
 	/*
 	 * Process Qt events, advance QML animations, render and present one
